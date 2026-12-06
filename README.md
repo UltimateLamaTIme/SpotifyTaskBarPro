@@ -73,6 +73,9 @@ python3 -m venv .venv
 3. Start a song on your phone. You can close Spotify on the laptop and keep the widget running. The widget follows the account's active player, including when you switch devices from Spotify.
 4. For Bluetooth headphones, a speaker, or a car stereo, pair it with the device playing Spotify and select it there as the audio output. Use the widget volume buttons or mouse wheel when Spotify reports that the active device supports volume control. Otherwise use the device or accessory.
 
+The widget saves the Client ID and Spotify sign-in locally and refreshes the sign-in automatically. Spotify may require you to sign in again if access is revoked or expires.
+
+
 
 ---
 

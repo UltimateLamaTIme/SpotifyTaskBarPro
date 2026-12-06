@@ -1575,7 +1575,7 @@ class SpotifyBarWindow(QWidget):
         self.view_mode = "full"
         self.previous_view_mode = "full"
         self.width_normal = 550
-        self.width_compact = 280
+        self.width_compact = 254
         self.width_artwork = 58
         self.size_anim = QVariantAnimation(self)
         self.size_anim.setDuration(260)
@@ -1732,6 +1732,7 @@ class SpotifyBarWindow(QWidget):
         compact_layout = QHBoxLayout(self.compact_container)
         compact_layout.setContentsMargins(0, 0, 0, 0)
         compact_layout.setSpacing(3)
+        compact_layout.setAlignment(Qt.AlignmentFlag.AlignLeft)
 
         compact_text = QWidget(self.compact_container)
         compact_text.setFixedWidth(112)
@@ -1853,15 +1854,11 @@ class SpotifyBarWindow(QWidget):
         self.btn_trans.is_active = self.is_transparent
         self.btn_trans.setToolTip("Transparency Mode (Toggle)")
         self.btn_trans.clicked.connect(self.toggle_transparency)
+        self.btn_trans.installEventFilter(self)
 
         self.btn_hide = HoverIconButton(icon_type="chevron_left", size=18, parent=self)
         self.btn_hide.setToolTip("Shrink / Mini Mode (Alt + N)" if IS_WINDOWS else "Shrink / Mini Mode")
         self.btn_hide.clicked.connect(self.toggle_compact)
-
-        self.btn_bluetooth = QPushButton("BT", self)
-        self.btn_bluetooth.setFixedSize(26, 22)
-        self.btn_bluetooth.setToolTip("Open Bluetooth settings to pair your phone or audio device")
-        self.btn_bluetooth.clicked.connect(self._open_bluetooth_settings)
 
         self.btn_minimize = HoverIconButton(icon_type="hide", size=18, parent=self)
         self.btn_minimize.setToolTip("Minimize to system tray")
@@ -1875,7 +1872,6 @@ class SpotifyBarWindow(QWidget):
         action_layout.addWidget(self.btn_menu)
         action_layout.addWidget(self.btn_trans)
         action_layout.addWidget(self.btn_hide)
-        action_layout.addWidget(self.btn_bluetooth)
         action_layout.addWidget(self.btn_minimize)
         action_layout.addWidget(self.btn_close)
         content_layout.addLayout(action_layout)
@@ -1946,15 +1942,6 @@ class SpotifyBarWindow(QWidget):
         if self.menu_overlay.isVisible():
             self.menu_overlay.hide()
         self.hide()
-
-    def _open_bluetooth_settings(self):
-        try:
-            if IS_WINDOWS:
-                os.startfile("ms-settings:bluetooth")
-            elif sys.platform == "darwin":
-                subprocess.Popen(["open", "x-apple.systempreferences:com.apple.BluetoothSettings"])
-        except OSError:
-            self._show_status_toast("Bluetooth settings unavailable", "Open system settings", 4000)
 
     def _get_active_screen(self):
         """Returns the available geometry of the monitor the bar is on (nearest one if it's between
@@ -2152,7 +2139,7 @@ class SpotifyBarWindow(QWidget):
             self.menu_overlay.hide()
         for widget in (self.cover_art, self.compact_container, self.btn_prev, self.btn_play,
                        self.btn_next, self.volume_slider, self.btn_playlist, self.btn_menu,
-                       self.btn_hide, self.btn_bluetooth, self.btn_minimize, self.btn_close):
+                       self.btn_hide, self.btn_minimize, self.btn_close):
             widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, locked)
         if locked:
             self.inertia_timer.stop()
@@ -2230,17 +2217,16 @@ class SpotifyBarWindow(QWidget):
         super().showEvent(event)
         self._on_screen_changed()
 
-    def enterEvent(self, event):
-        # In transparent mode, smoothly reveal on hover for easy clicking
-        if self.is_transparent:
-            self._apply_opacity(immediate=False, custom_val=0.88)
-        super().enterEvent(event)
+    def eventFilter(self, watched, event):
+        if watched is self.btn_trans and self.is_transparent:
+            if event.type() == QEvent.Type.Enter:
+                self._apply_opacity(immediate=False, custom_val=0.88)
+            elif event.type() == QEvent.Type.Leave:
+                self._apply_opacity(immediate=False, custom_val=self.opacity_transparent)
+        return super().eventFilter(watched, event)
 
     def leaveEvent(self, event):
         self._set_seek_hover(False)
-        # In transparent mode, return to ghost opacity on mouse leave
-        if self.is_transparent:
-            self._apply_opacity(immediate=False, custom_val=self.opacity_transparent)
         super().leaveEvent(event)
 
     def mouseDoubleClickEvent(self, event):
@@ -2623,7 +2609,8 @@ class SpotifyBarWindow(QWidget):
         dlg.setWindowTitle("Spotify Client ID")
         dlg.setLabelText(
             "Enter your Spotify app Client ID to connect your account.\n"
-            "Register http://127.0.0.1:8888/callback as its redirect URI."
+            "Register http://127.0.0.1:8888/callback as its redirect URI.\n"
+            "Your ID is saved on this device for future sessions."
         )
         dlg.setTextValue(current)
         dlg.resize(420, dlg.sizeHint().height())
