@@ -87,7 +87,7 @@ python3 -m venv .venv
 | **••• (Menu Button)** | Open Live Synchronized Lyrics Viewer |
 | **Progress Bar Hover** | Live Time Preview Tooltip (`mm:ss / mm:ss`) & Seek |
 | **Compact ❮ / ❯ Arrow** | Smoothly hide/show media controls in compact mode |
-| **Mouse Wheel / `-` `+`** | Adjust Spotify Volume (5% steps) with HUD Toast |
+| **Volume slider / mouse wheel** | Adjust the active playback device volume when supported |
 | **◐ Button** | Toggle Ghost / Transparency Mode |
 | **– Button** | Collapse / Compact Mode |
 | **✕ Button** | Quit Application Completely |

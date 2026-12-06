@@ -27,7 +27,7 @@ import subprocess
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QLabel, QHBoxLayout, QVBoxLayout,
     QSystemTrayIcon, QMenu, QToolTip, QLineEdit, QScrollArea, QFrame,
-    QPushButton, QGraphicsDropShadowEffect, QInputDialog
+    QPushButton, QGraphicsDropShadowEffect, QInputDialog, QSlider
 )
 from PyQt6.QtCore import (
     Qt, QThread, pyqtSignal, QPoint, QPointF, QRect, QRectF,
@@ -165,7 +165,7 @@ def phys_move(hwnd, x, y):
     user32.SetWindowPos(hwnd, None, int(round(x)), int(round(y)), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
 
 
-def change_volume(delta):
+def change_volume(delta=0, absolute=None, read_only=False):
     """
     Adjusts Spotify volume by delta (e.g. +0.05 or -0.05) via pycaw (imported on-demand).
     Falls back to system master volume if Spotify session isn't available.
@@ -181,16 +181,18 @@ def change_volume(delta):
                 if s.Process and 'spotify' in s.Process.name().lower():
                     vol = s._ctl.QueryInterface(ISimpleAudioVolume)
                     current = vol.GetMasterVolume()
-                    new_vol = max(0.0, min(1.0, current + delta))
-                    vol.SetMasterVolume(new_vol, None)
+                    new_vol = max(0.0, min(1.0, current + delta if absolute is None else absolute))
+                    if not read_only:
+                        vol.SetMasterVolume(new_vol, None)
                     return int(round(new_vol * 100)), 'Spotify'
             # Fallback to system endpoint
             devices = AudioUtilities.GetSpeakers()
             endpoint = devices.Activate(IAudioEndpointVolume._iid_, comtypes.CLSCTX_ALL, None)
             vol = endpoint.QueryInterface(IAudioEndpointVolume)
             current = vol.GetMasterVolumeLevelScalar()
-            new_vol = max(0.0, min(1.0, current + delta))
-            vol.SetMasterVolumeLevelScalar(new_vol, None)
+            new_vol = max(0.0, min(1.0, current + delta if absolute is None else absolute))
+            if not read_only:
+                vol.SetMasterVolumeLevelScalar(new_vol, None)
             return int(round(new_vol * 100)), 'System'
         finally:
             comtypes.CoUninitialize()
@@ -1563,7 +1565,7 @@ class SpotifyBarWindow(QWidget):
             Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setFixedSize(460, 58)
+        self.setFixedSize(550, 58)
 
         # Debounce for hotkey toggle
         self._last_toggle_time = 0.0
@@ -1572,7 +1574,7 @@ class SpotifyBarWindow(QWidget):
         self.is_compact = False
         self.view_mode = "full"
         self.previous_view_mode = "full"
-        self.width_normal = 460
+        self.width_normal = 550
         self.width_compact = 280
         self.width_artwork = 58
         self.size_anim = QVariantAnimation(self)
@@ -1644,6 +1646,14 @@ class SpotifyBarWindow(QWidget):
 
         self._setup_ui()
         self._setup_tray()
+        self._volume_timer = QTimer(self)
+        self._volume_timer.setSingleShot(True)
+        self._volume_timer.timeout.connect(self._apply_slider_volume)
+        self._volume_refresh_timer = QTimer(self)
+        self._volume_refresh_timer.timeout.connect(self._refresh_volume)
+        self._volume_refresh_timer.start(3000)
+        self._refresh_volume()
+        self._apply_transparency_controls()
         self._apply_initial_position()
         self._apply_opacity(immediate=True)
         QTimer.singleShot(0, self._restore_physical_position)
@@ -1813,21 +1823,17 @@ class SpotifyBarWindow(QWidget):
         content_layout.addLayout(ctrl_layout)
 
         # Volume Controls Layout
-        vol_layout = QHBoxLayout()
-        vol_layout.setContentsMargins(0, 0, 0, 0)
-        vol_layout.setSpacing(2)
-
-        self.btn_vol_down = HoverIconButton(icon_type="vol_down", size=20, parent=self)
-        self.btn_vol_down.setToolTip("Volume Down (-5%)")
-        self.btn_vol_down.clicked.connect(lambda: self._adjust_volume(-0.05))
-
-        self.btn_vol_up = HoverIconButton(icon_type="vol_up", size=20, parent=self)
-        self.btn_vol_up.setToolTip("Volume Up (+5%)")
-        self.btn_vol_up.clicked.connect(lambda: self._adjust_volume(0.05))
-
-        vol_layout.addWidget(self.btn_vol_down)
-        vol_layout.addWidget(self.btn_vol_up)
-        content_layout.addLayout(vol_layout)
+        self.volume_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.volume_slider.setRange(0, 100)
+        self.volume_slider.setFixedWidth(70)
+        self.volume_slider.setToolTip("Playback volume")
+        self.volume_slider.setStyleSheet("""
+            QSlider::groove:horizontal { height: 4px; background: #55555c; border-radius: 2px; }
+            QSlider::sub-page:horizontal { background: #1DB954; border-radius: 2px; }
+            QSlider::handle:horizontal { background: white; width: 10px; margin: -4px 0; border-radius: 5px; }
+        """)
+        self.volume_slider.valueChanged.connect(self._volume_slider_changed)
+        content_layout.addWidget(self.volume_slider)
 
         # Right Actions: Menu, Transparency, Hide & Quit
         action_layout = QHBoxLayout()
@@ -1852,6 +1858,15 @@ class SpotifyBarWindow(QWidget):
         self.btn_hide.setToolTip("Shrink / Mini Mode (Alt + N)" if IS_WINDOWS else "Shrink / Mini Mode")
         self.btn_hide.clicked.connect(self.toggle_compact)
 
+        self.btn_bluetooth = QPushButton("BT", self)
+        self.btn_bluetooth.setFixedSize(26, 22)
+        self.btn_bluetooth.setToolTip("Open Bluetooth settings to pair your phone or audio device")
+        self.btn_bluetooth.clicked.connect(self._open_bluetooth_settings)
+
+        self.btn_minimize = HoverIconButton(icon_type="hide", size=18, parent=self)
+        self.btn_minimize.setToolTip("Minimize to system tray")
+        self.btn_minimize.clicked.connect(self._minimize_to_tray)
+
         self.btn_close = HoverIconButton(icon_type="close", size=18, parent=self)
         self.btn_close.setToolTip("Quit Completely")
         self.btn_close.clicked.connect(self._on_quit)
@@ -1860,6 +1875,8 @@ class SpotifyBarWindow(QWidget):
         action_layout.addWidget(self.btn_menu)
         action_layout.addWidget(self.btn_trans)
         action_layout.addWidget(self.btn_hide)
+        action_layout.addWidget(self.btn_bluetooth)
+        action_layout.addWidget(self.btn_minimize)
         action_layout.addWidget(self.btn_close)
         content_layout.addLayout(action_layout)
 
@@ -1918,7 +1935,26 @@ class SpotifyBarWindow(QWidget):
 
     def _on_tray_activated(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
-            self.toggle_visibility()
+            if not self.isVisible():
+                self.show()
+                self.raise_()
+                self.activateWindow()
+            else:
+                self.toggle_visibility()
+
+    def _minimize_to_tray(self):
+        if self.menu_overlay.isVisible():
+            self.menu_overlay.hide()
+        self.hide()
+
+    def _open_bluetooth_settings(self):
+        try:
+            if IS_WINDOWS:
+                os.startfile("ms-settings:bluetooth")
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", "x-apple.systempreferences:com.apple.BluetoothSettings"])
+        except OSError:
+            self._show_status_toast("Bluetooth settings unavailable", "Open system settings", 4000)
 
     def _get_active_screen(self):
         """Returns the available geometry of the monitor the bar is on (nearest one if it's between
@@ -2102,12 +2138,25 @@ class SpotifyBarWindow(QWidget):
         self.is_transparent = not self.is_transparent
         self.btn_trans.is_active = self.is_transparent
         self.btn_trans.update()
+        self._apply_transparency_controls()
         self._apply_opacity(immediate=False)
         if self.menu_overlay.isVisible():
             target_op = self.opacity_transparent if self.is_transparent else 0.98
             self.menu_overlay.setWindowOpacity(max(0.85, target_op))
             self.menu_overlay.update()
         self._save_position()
+
+    def _apply_transparency_controls(self):
+        locked = self.is_transparent
+        if locked and self.menu_overlay.isVisible():
+            self.menu_overlay.hide()
+        for widget in (self.cover_art, self.compact_container, self.btn_prev, self.btn_play,
+                       self.btn_next, self.volume_slider, self.btn_playlist, self.btn_menu,
+                       self.btn_hide, self.btn_bluetooth, self.btn_minimize, self.btn_close):
+            widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, locked)
+        if locked:
+            self.inertia_timer.stop()
+            self.is_dragging = False
 
     def toggle_visibility(self):
         """Alt + N now smoothly animates between full bar and compact mini-player mode."""
@@ -2123,6 +2172,8 @@ class SpotifyBarWindow(QWidget):
             event.accept()
 
     def toggle_compact(self):
+        if self.is_transparent:
+            return
         if self.view_mode == "artwork":
             self._set_view_mode("compact")
         else:
@@ -2193,6 +2244,9 @@ class SpotifyBarWindow(QWidget):
         super().leaveEvent(event)
 
     def mouseDoubleClickEvent(self, event):
+        if self.is_transparent:
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             self.toggle_compact()
             event.accept()
@@ -2200,6 +2254,9 @@ class SpotifyBarWindow(QWidget):
         super().mouseDoubleClickEvent(event)
 
     def mousePressEvent(self, event):
+        if self.is_transparent:
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             # Check if click was on the bottom progress bar area (height - 8 to height)
             if event.position().y() >= self.height() - 8 and self.track_dur > 0:
@@ -2382,6 +2439,9 @@ class SpotifyBarWindow(QWidget):
         self._media_command("toggle_play")
 
     def wheelEvent(self, event):
+        if self.is_transparent:
+            event.accept()
+            return
         # Mouse wheel over bar controls volume: Up = +5%, Down = -5%
         delta = event.angleDelta().y()
         if delta > 0:
@@ -2457,6 +2517,33 @@ class SpotifyBarWindow(QWidget):
             self.btn_c_play.update()
             self.update()
 
+    def _refresh_volume(self):
+        if self.volume_slider.isSliderDown() or self._volume_timer.isActive():
+            return
+        if self._remote_controls:
+            state = self._remote_state or {}
+            value = state.get("volume_percent")
+            available = state.get("supports_volume", False) and value is not None
+        else:
+            value, _ = change_volume(read_only=True)
+            available = value is not None
+        self.volume_slider.setEnabled(available)
+        if available:
+            self.volume_slider.blockSignals(True)
+            self.volume_slider.setValue(value)
+            self.volume_slider.blockSignals(False)
+
+    def _volume_slider_changed(self, value):
+        self._volume_timer.start(200)
+
+    def _apply_slider_volume(self):
+        value = self.volume_slider.value()
+        if self._remote_controls and self._mobile_running():
+            self._remote_state["volume_percent"] = value
+            self.mobile_worker.send("volume", value)
+        else:
+            change_volume(absolute=value / 100)
+
     def _adjust_volume(self, delta):
         if self._remote_controls and self._mobile_running():
             volume = self._remote_state.get("volume_percent")
@@ -2466,10 +2553,12 @@ class SpotifyBarWindow(QWidget):
             volume = max(0, min(100, volume + round(delta * 100)))
             self._remote_state["volume_percent"] = volume
             self.mobile_worker.send("volume", volume)
+            self._refresh_volume()
             self._show_volume_toast(f"Volume: {volume}%", "Spotify device")
             return
         pct, target = change_volume(delta)
         if pct is not None:
+            self._refresh_volume()
             self._show_volume_toast(f"Volume: {pct}%", f"{target} Volume")
 
     def _show_volume_toast(self, title_text, artist_text):
@@ -2533,8 +2622,8 @@ class SpotifyBarWindow(QWidget):
         dlg.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint)
         dlg.setWindowTitle("Spotify Client ID")
         dlg.setLabelText(
-            "Paste the Client ID of your Spotify developer app\n"
-            "(redirect URI: http://127.0.0.1:8888/callback):"
+            "Enter your Spotify app Client ID to connect your account.\n"
+            "Register http://127.0.0.1:8888/callback as its redirect URI."
         )
         dlg.setTextValue(current)
         dlg.resize(420, dlg.sizeHint().height())
@@ -2738,6 +2827,7 @@ class SpotifyBarWindow(QWidget):
                 except Exception:
                     self._remote_art_bytes = None
             self._on_spotify_update(self._local_state)
+            self._refresh_volume()
         elif mtype == "error":
             if msg.get("need_login") and self.mobile_mode:
                 self._start_spotify_login()
