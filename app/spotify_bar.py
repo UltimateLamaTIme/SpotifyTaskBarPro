@@ -1548,25 +1548,13 @@ class SpotifyBarWindow(QWidget):
 
         # Compact / Mini Mode (Alt + N animation state)
         self.is_compact = False
-        self.compact_controls_visible = True
         self.width_normal = 460
-        self.width_compact_controls = 218  # +25 for the add-to-playlist button
-        # Arrow (16) + spacing (6) + album art (44) + margins (14). At 58 px the arrow sat on the
-        # pill's rounded edge and the art was cut off.
-        self.width_compact_solo = 105
-        self.width_compact = self.width_compact_controls
+        self.width_compact = 260
         self.size_anim = QVariantAnimation(self)
         self.size_anim.setDuration(260)
         self.size_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
         self.size_anim.valueChanged.connect(self._on_size_anim_tick)
         self.size_anim.finished.connect(self._on_size_anim_finished)
-
-        # Compact Controls Sub-animation (collapsing just the media buttons inside compact mode)
-        self.compact_sub_anim = QVariantAnimation(self)
-        self.compact_sub_anim.setDuration(220)
-        self.compact_sub_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
-        self.compact_sub_anim.valueChanged.connect(self._on_compact_sub_anim_tick)
-        self.compact_sub_anim.finished.connect(self._on_compact_sub_anim_finished)
 
         # Music Menu Overlay (Lyrics)
         self.menu_overlay = MusicMenuOverlay(self)
@@ -1699,48 +1687,40 @@ class SpotifyBarWindow(QWidget):
         main_layout.setContentsMargins(7, 7, 7, 7)
         main_layout.setSpacing(6)
 
-        # Compact Controls Container (media buttons positioned on the LEFT side of the cover art)
-        # Features Prev, Play/Pause, Next and a toggle button to show/hide them with smooth animation
+        self.cover_art = CoverArtWidget(size=44, parent=self)
+        self.cover_art.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cover_art.setToolTip("Minimize or expand widget")
+        self.cover_art.mouseReleaseEvent = self._cover_clicked
+        main_layout.addWidget(self.cover_art)
+
         self.compact_container = QWidget(self)
         compact_layout = QHBoxLayout(self.compact_container)
         compact_layout.setContentsMargins(0, 0, 0, 0)
         compact_layout.setSpacing(3)
 
-        self.btn_c_toggle = HoverIconButton(icon_type="chevron_left", size=16, parent=self)
-        self.btn_c_toggle.setToolTip("Show / Hide Media Controls")
-        self.btn_c_toggle.clicked.connect(self.toggle_compact_controls)
+        self.compact_title = ScrollingTextLabel(font_size=10, bold=True, parent=self.compact_container)
+        self.compact_title.setFixedWidth(112)
+        self.compact_title.setFixedHeight(22)
+        self.compact_title.set_text("Waiting for Spotify...")
+        compact_layout.addWidget(self.compact_title)
 
-        self.btn_c_prev = HoverIconButton(icon_type="prev", size=22, parent=self)
+        self.btn_c_prev = HoverIconButton(icon_type="prev", size=22, parent=self.compact_container)
         self.btn_c_prev.setToolTip("Previous Track")
         self.btn_c_prev.clicked.connect(lambda: self._media_command("prev"))
+        compact_layout.addWidget(self.btn_c_prev)
 
-        self.btn_c_play = HoverIconButton(icon_type="play", size=26, parent=self)
+        self.btn_c_play = HoverIconButton(icon_type="play", size=26, parent=self.compact_container)
         self.btn_c_play.setToolTip("Play / Pause")
         self.btn_c_play.clicked.connect(self._on_play_pause_clicked)
+        compact_layout.addWidget(self.btn_c_play)
 
-        self.btn_c_next = HoverIconButton(icon_type="next", size=22, parent=self)
+        self.btn_c_next = HoverIconButton(icon_type="next", size=22, parent=self.compact_container)
         self.btn_c_next.setToolTip("Next Track")
         self.btn_c_next.clicked.connect(lambda: self._media_command("next"))
-
-        self.btn_c_expand = HoverIconButton(icon_type="chevron_right", size=16, parent=self)
-        self.btn_c_expand.setToolTip("Expand widget")
-        self.btn_c_expand.clicked.connect(self.toggle_compact)
-        compact_layout.addWidget(self.btn_c_expand)
-        compact_layout.addWidget(self.btn_c_toggle)
-        compact_layout.addWidget(self.btn_c_prev)
-        compact_layout.addWidget(self.btn_c_play)
         compact_layout.addWidget(self.btn_c_next)
 
-        self.btn_c_playlist = HoverIconButton(icon_type="add_playlist", size=22, parent=self)
-        self.btn_c_playlist.setToolTip("Add Current Song to a Playlist")
-        self.btn_c_playlist.clicked.connect(self._trigger_playlist_add)
-        compact_layout.addWidget(self.btn_c_playlist)
         main_layout.addWidget(self.compact_container)
         self.compact_container.hide()
-
-        # Album Art (placed on the left in full bar, or on the right of compact controls in compact mode)
-        self.cover_art = CoverArtWidget(size=44, parent=self)
-        main_layout.addWidget(self.cover_art)
 
         # Content container (contains text, playback controls, volume, action buttons)
         # When collapsed into compact mode, this entire container smoothly hides/shows
@@ -2095,71 +2075,10 @@ class SpotifyBarWindow(QWidget):
         """Alt + N now smoothly animates between full bar and compact mini-player mode."""
         self.toggle_compact()
 
-    def toggle_compact_controls(self):
-        """Smoothly collapses or reveals the media controls (prev, play, next) in compact mode."""
-        if not self.is_compact:
-            return
-
-        self.compact_sub_anim.stop()
-        start_w = self.width()
-        start_x = self.x()
-
-        if self.compact_controls_visible:
-            # Hide controls, shrink to solo album art circle pill
-            target_w = self.width_compact_solo
-            self._target_x = start_x + (start_w - target_w)
-            self._anim_start_x = start_x
-            self._anim_start_w = start_w
-            self._anim_target_w = target_w
-            self.compact_controls_visible = False
-            self.btn_c_prev.hide()
-            self.btn_c_play.hide()
-            self.btn_c_next.hide()
-            self.btn_c_playlist.hide()
-            self.btn_c_toggle.icon_type = "chevron_right"
-            self.btn_c_toggle.update()
-            self.compact_sub_anim.setStartValue(0.0)
-            self.compact_sub_anim.setEndValue(1.0)
-            self.compact_sub_anim.start()
-        else:
-            # Show controls, expand back to full compact mode with buttons
-            target_w = self.width_compact_controls
-            self._target_x = max(self._get_active_screen().left(), start_x - (target_w - start_w))
-            self._anim_start_x = start_x
-            self._anim_start_w = start_w
-            self._anim_target_w = target_w
-            self.compact_controls_visible = True
-            self.btn_c_toggle.icon_type = "chevron_left"
-            self.btn_c_toggle.update()
-            self.compact_sub_anim.setStartValue(0.0)
-            self.compact_sub_anim.setEndValue(1.0)
-            self.compact_sub_anim.start()
-
-    def _on_compact_sub_anim_tick(self, progress):
-        cur_w = int(round(self._anim_start_w + (self._anim_target_w - self._anim_start_w) * progress))
-        cur_x = int(round(self._anim_start_x + (self._target_x - self._anim_start_x) * progress))
-        self.setFixedWidth(cur_w)
-        self.move(cur_x, self.y())
-        self.update()
-
-    def _on_compact_sub_anim_finished(self):
-        if self.compact_controls_visible:
-            self.setFixedWidth(self.width_compact_controls)
-            self.width_compact = self.width_compact_controls
-            self.btn_c_prev.show()
-            self.btn_c_play.show()
-            self.btn_c_next.show()
-            self.btn_c_playlist.show()
-        else:
-            self.setFixedWidth(self.width_compact_solo)
-            self.width_compact = self.width_compact_solo
-            self.btn_c_prev.hide()
-            self.btn_c_play.hide()
-            self.btn_c_next.hide()
-            self.btn_c_playlist.hide()
-        self._save_position()
-        self.update()
-        QTimer.singleShot(100, self._optimize_memory)
+    def _cover_clicked(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.toggle_compact()
+            event.accept()
 
     def toggle_compact(self):
         now = time.time()
@@ -2174,7 +2093,6 @@ class SpotifyBarWindow(QWidget):
 
         # Stop existing size animations if running
         self.size_anim.stop()
-        self.compact_sub_anim.stop()
 
         start_w = self.width()
         start_x = self.x()
@@ -2225,19 +2143,6 @@ class SpotifyBarWindow(QWidget):
             self.setFixedWidth(self.width_compact)
             self.content_container.hide()
             self.compact_container.show()
-            if self.compact_controls_visible:
-                self.btn_c_prev.show()
-                self.btn_c_play.show()
-                self.btn_c_next.show()
-                self.btn_c_playlist.show()
-                self.btn_c_toggle.icon_type = "chevron_left"
-            else:
-                self.btn_c_prev.hide()
-                self.btn_c_play.hide()
-                self.btn_c_next.hide()
-                self.btn_c_playlist.hide()
-                self.btn_c_toggle.icon_type = "chevron_right"
-            self.btn_c_toggle.update()
         self._save_position()
         self.update()
         # Immediately optimize working set RAM after transition
@@ -2570,7 +2475,7 @@ class SpotifyBarWindow(QWidget):
         self._vol_toast_timer.start(duration_ms)
         if self.is_compact:
             # Title/artist are hidden in compact mode: show the message next to the playlist button
-            anchor = self.btn_c_playlist if self.btn_c_playlist.isVisible() else self.cover_art
+            anchor = self.cover_art
             QToolTip.showText(anchor.mapToGlobal(QPoint(0, -36)), title_text + "\n" + artist_text,
                               anchor, QRect(), min(duration_ms, 6000))
 
@@ -2578,7 +2483,7 @@ class SpotifyBarWindow(QWidget):
         return self.playlist_worker is not None and self.playlist_worker.isRunning()
 
     def _run_playlist_helper(self, command, args=None, timeout=25):
-        for b in (self.btn_playlist, self.btn_c_playlist):
+        for b in (self.btn_playlist,):
             b.is_active = True
             b.update()
         self.playlist_worker = PlaylistWorker(command, args, timeout)
@@ -2675,7 +2580,7 @@ class SpotifyBarWindow(QWidget):
         self._run_playlist_helper("login", timeout=200)
 
     def _on_playlist_helper_result(self, command, result):
-        for b in (self.btn_playlist, self.btn_c_playlist):
+        for b in (self.btn_playlist,):
             b.is_active = False
             b.update()
 
@@ -2734,7 +2639,7 @@ class SpotifyBarWindow(QWidget):
 
         # Open above the bar if there is room, otherwise below
         hint = menu.sizeHint()
-        anchor = self.btn_c_playlist if self.is_compact else self.btn_playlist
+        anchor = self.cover_art if self.is_compact else self.btn_playlist
         btn_global = anchor.mapToGlobal(QPoint(0, 0))
         screen = self._get_active_screen()
         x = max(screen.x() + 8, min(btn_global.x() - hint.width() // 2, screen.x() + screen.width() - hint.width() - 8))
@@ -2937,6 +2842,7 @@ class SpotifyBarWindow(QWidget):
         self.track_dur = data.get("duration_sec", 0.0)
 
         title = data.get("title", "")
+        self.compact_title.set_text(title)
         artist = data.get("artist", "")
         is_playing = data.get("is_playing", False)
         thumb_bytes = data.get("thumbnail_bytes")
