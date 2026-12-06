@@ -19,7 +19,6 @@ import math
 import queue
 from collections import deque
 import ctypes
-from ctypes import wintypes
 import asyncio
 import threading
 import gc
@@ -37,25 +36,30 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import (
     QPainter, QColor, QPen, QBrush, QPixmap, QPainterPath,
-    QFont, QFontMetrics, QIcon, QPolygonF
+    QFont, QFontMetrics, QIcon, QPolygonF, QCursor
 )
 
-# Windows Media Transport Controls (Native winrt with winsdk fallback)
-try:
-    import winrt.windows.media.control as _wmc
-    import winrt.windows.storage.streams as _wss
-    GlobalSystemMediaTransportControlsSessionManager = _wmc.GlobalSystemMediaTransportControlsSessionManager
-    GlobalSystemMediaTransportControlsSessionPlaybackStatus = _wmc.GlobalSystemMediaTransportControlsSessionPlaybackStatus
-    DataReader = _wss.DataReader
-except ImportError:
-    from winsdk.windows.media.control import (
-        GlobalSystemMediaTransportControlsSessionManager,
-        GlobalSystemMediaTransportControlsSessionPlaybackStatus
-    )
-    from winsdk.windows.storage.streams import DataReader
+IS_WINDOWS = sys.platform == "win32"
+
+if IS_WINDOWS:
+    from ctypes import wintypes
+
+    # Windows Media Transport Controls (Native winrt with winsdk fallback)
+    try:
+        import winrt.windows.media.control as _wmc
+        import winrt.windows.storage.streams as _wss
+        GlobalSystemMediaTransportControlsSessionManager = _wmc.GlobalSystemMediaTransportControlsSessionManager
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus = _wmc.GlobalSystemMediaTransportControlsSessionPlaybackStatus
+        DataReader = _wss.DataReader
+    except ImportError:
+        from winsdk.windows.media.control import (
+            GlobalSystemMediaTransportControlsSessionManager,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus
+        )
+        from winsdk.windows.storage.streams import DataReader
 
 # Windows API constants for Global Hotkey
-user32 = ctypes.windll.user32
+user32 = ctypes.windll.user32 if IS_WINDOWS else None
 WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
 MOD_ALT = 0x0001
@@ -82,27 +86,34 @@ CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.j
 # jump ahead of the mouse, fight itself and even land off-screen. Dragging and throwing therefore
 # work in physical pixels through Win32, the same way Windows drags normal windows; Windows then
 # tells Qt about the monitor change and Qt rescales the bar by itself.
-class _MONITORINFO(ctypes.Structure):
-    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
-                ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+if IS_WINDOWS:
+    class _MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
 
 
-try:
-    user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
-    user32.MonitorFromPoint.restype = wintypes.HMONITOR
-    user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
-    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-except Exception:
-    pass
+    try:
+        user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+        user32.MonitorFromPoint.restype = wintypes.HMONITOR
+        user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    except Exception:
+        pass
 
 
 def phys_cursor():
+    if not IS_WINDOWS:
+        pos = QCursor.pos()
+        return pos.x(), pos.y()
     pt = wintypes.POINT()
     user32.GetCursorPos(ctypes.byref(pt))
     return pt.x, pt.y
 
 
 def phys_window_rect(hwnd):
+    if not IS_WINDOWS:
+        rect = QWidget.find(hwnd).frameGeometry()
+        return rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height()
     r = wintypes.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(r))
     return r.left, r.top, r.right, r.bottom
@@ -110,6 +121,10 @@ def phys_window_rect(hwnd):
 
 def phys_work_area(x, y):
     """Work area (excluding taskbar) of the monitor nearest to physical point (x, y)."""
+    if not IS_WINDOWS:
+        screen = QApplication.screenAt(QPoint(round(x), round(y))) or QApplication.primaryScreen()
+        rect = screen.availableGeometry()
+        return rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height()
     mon = user32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2)  # MONITOR_DEFAULTTONEAREST
     mi = _MONITORINFO()
     mi.cbSize = ctypes.sizeof(_MONITORINFO)
@@ -119,6 +134,8 @@ def phys_work_area(x, y):
 
 
 def make_topmost(hwnd):
+    if not IS_WINDOWS:
+        return
     HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_NOACTIVATE = -1, 0x0002, 0x0001, 0x0010
     user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
 
@@ -141,6 +158,9 @@ class TooltipOnTopFilter(QObject):
 
 
 def phys_move(hwnd, x, y):
+    if not IS_WINDOWS:
+        QWidget.find(hwnd).move(round(x), round(y))
+        return
     SWP_NOSIZE, SWP_NOZORDER, SWP_NOACTIVATE = 0x0001, 0x0004, 0x0010
     user32.SetWindowPos(hwnd, None, int(round(x)), int(round(y)), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
 
@@ -178,71 +198,9 @@ def change_volume(delta):
         return None, None
 
 
-class ShazamWorker(QThread):
-    """
-    Runs shazam_helper.py in a dedicated isolated subprocess.
-    Leaves 0 MB footprint in Spotify Mini Bar's main process.
-    """
-    status_updated = pyqtSignal(str)
-    song_found = pyqtSignal(dict)
-    finished = pyqtSignal()
-
-    def run(self):
-        try:
-            self.status_updated.emit("🔍 Listening...")
-            helper_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shazam_helper.py")
-            startupinfo = None
-            if sys.platform == 'win32':
-                startupinfo = subprocess.STARTUPINFO()
-                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-                startupinfo.wShowWindow = 0
-
-            # Pass PYTHONIOENCODING=utf-8 so Turkish / Unicode song titles always deserialize flawlessly
-            env = os.environ.copy()
-            env['PYTHONIOENCODING'] = 'utf-8'
-
-            proc = subprocess.run(
-                [sys.executable, helper_path],
-                capture_output=True,
-                startupinfo=startupinfo,
-                env=env,
-                timeout=20
-            )
-
-            raw_bytes = proc.stdout
-            text = raw_bytes.decode('utf-8', errors='replace').strip()
-            
-            data = None
-            for line in text.splitlines():
-                line = line.strip()
-                if line.startswith('{') and line.endswith('}'):
-                    try:
-                        data = json.loads(line)
-                        break
-                    except Exception:
-                        pass
-
-            if data:
-                self.song_found.emit(data)
-            else:
-                self.song_found.emit({
-                    'success': False,
-                    'title': 'Track Not Found',
-                    'artist': 'No matching song or audio was silent'
-                })
-        except Exception as e:
-            self.song_found.emit({
-                'success': False,
-                'title': 'Error Occurred',
-                'artist': str(e)[:30]
-            })
-        finally:
-            self.finished.emit()
-
-
 class PlaylistWorker(QThread):
     """
-    Runs playlist_helper.py (Spotify Web API) in an isolated subprocess, like ShazamWorker.
+    Runs playlist_helper.py (Spotify Web API) in an isolated subprocess, on demand.
     The bar process never loads the API code or keeps any HTTP connections open.
     """
     result_ready = pyqtSignal(str, dict)  # (command, result)
@@ -478,6 +436,8 @@ class LyricsWorker(QThread):
             pass
 
         # 2. If not found, try search
+        if self.isInterruptionRequested():
+            return
         if not result:
             try:
                 query = f"{cleaned_title} {cleaned_artist}".strip()
@@ -842,31 +802,6 @@ class HoverIconButton(QWidget):
             painter.setBrush(QBrush(stroke_color))
             painter.drawPath(path)
 
-        elif self.icon_type == "shazam":
-            # Shazam S-wave icon: glowing blue when active/listening
-            is_listening = self.is_active
-            if self.is_hovered or is_listening:
-                bg_col = QColor(0, 136, 255, 38) if is_listening else QColor(255, 255, 255, 20)
-                painter.setBrush(QBrush(bg_col))
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.drawEllipse(QRectF(1, 1, w - 2, h - 2))
-
-            icon_col = QColor("#00B4D8") if is_listening else (QColor("#0088FF") if self.is_hovered else QColor("#8E8E93"))
-            painter.setPen(QPen(icon_col, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-
-            cx, cy = w / 2.0, h / 2.0
-            # Iconic interlocking Shazam double-swoosh logo
-            p1 = QPainterPath()
-            p1.moveTo(cx - 2.0, cy - 4.8)
-            p1.cubicTo(cx + 3.8, cy - 4.8, cx + 5.0, cy - 1.2, cx + 1.8, cy + 0.8)
-            painter.drawPath(p1)
-
-            p2 = QPainterPath()
-            p2.moveTo(cx + 2.0, cy + 4.8)
-            p2.cubicTo(cx - 3.8, cy + 4.8, cx - 5.0, cy + 1.2, cx - 1.8, cy - 0.8)
-            painter.drawPath(p2)
-
         elif self.icon_type == "vol_down":
             if self.is_hovered:
                 painter.setBrush(QBrush(QColor(255, 255, 255, 20)))
@@ -1223,7 +1158,7 @@ class MusicMenuOverlay(QWidget):
         # Small, low-key Phone mode switch (bar follows Spotify playing on any device)
         self.btn_mobile = QPushButton(self)
         self.btn_mobile.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_mobile.setToolTip("Phone mode: when nothing plays on this PC, show and control\nSpotify playing on your phone or other devices")
+        self.btn_mobile.setToolTip("Follow the active device on your Spotify account")
         self.btn_mobile.clicked.connect(lambda: self.parent_bar.toggle_mobile_mode())
         header_layout.addWidget(self.btn_mobile)
         self.set_mobile_label(getattr(self.parent_bar, 'mobile_mode', False))
@@ -1322,7 +1257,8 @@ class MusicMenuOverlay(QWidget):
         pass
 
     def set_mobile_label(self, on):
-        self.btn_mobile.setText("Phone mode: On" if on else "Phone mode: Off")
+        label = "Phone mode: On" if on else "Phone mode: Off"
+        self.btn_mobile.setText(label if IS_WINDOWS else "Spotify sign-in")
         color = "#1DB954" if on else "#8E8E93"
         self.btn_mobile.setStyleSheet(f"""
             QPushButton {{
@@ -1364,11 +1300,23 @@ class MusicMenuOverlay(QWidget):
             self.current_track_key = track_key
             self.synced_lines.clear()
             self._display_status("🔍 Searching Spotify lyrics...")
-            if self.lyrics_worker and self.lyrics_worker.isRunning():
-                self.lyrics_worker.terminate()
-            self.lyrics_worker = LyricsWorker(title, artist)
-            self.lyrics_worker.lyrics_loaded.connect(self._on_lyrics_loaded)
-            self.lyrics_worker.start()
+            if self.lyrics_worker is None:
+                self._start_lyrics_lookup(title, artist)
+
+    def _start_lyrics_lookup(self, title, artist):
+        self.lyrics_worker = LyricsWorker(title, artist)
+        self.lyrics_worker.lyrics_loaded.connect(self._on_lyrics_loaded)
+        self.lyrics_worker.finished.connect(self._lyrics_finished)
+        self.lyrics_worker.start()
+
+    def _lyrics_finished(self):
+        worker = self.lyrics_worker
+        self.lyrics_worker = None
+        worker.deleteLater()
+        title = self.lbl_track_title.text()
+        artist = self.lbl_track_artist.text()
+        if title not in ("Waiting for Spotify...", "No Track Playing") and (worker.title, worker.artist) != (title, artist):
+            self._start_lyrics_lookup(title, artist)
 
     def update_position(self, pos_sec):
         """Called whenever Spotify timeline updates position in seconds for real-time lyrics syncing."""
@@ -1433,6 +1381,8 @@ class MusicMenuOverlay(QWidget):
                 item.widget().deleteLater()
 
     def _on_lyrics_loaded(self, res):
+        if (res.get("title"), res.get("artist")) != (self.lbl_track_title.text(), self.lbl_track_artist.text()):
+            return
         synced_raw = res.get("synced", "")
         plain_raw = res.get("plain", "")
 
@@ -1571,7 +1521,8 @@ class SpotifyBarWindow(QWidget):
         self.opacity_transparent = float(self.cfg.get("opacity_transparent", 0.35))
 
         # Phone mode (follow Spotify on other devices via the Web API helper)
-        self.mobile_mode = bool(self.cfg.get("mobile_mode", False))
+        self.mobile_mode = not IS_WINDOWS or bool(self.cfg.get("mobile_mode", False))
+        self._local_state = {}
         self.mobile_worker = None
         self._remote_state = None
         self._remote_received_at = 0.0
@@ -1599,10 +1550,10 @@ class SpotifyBarWindow(QWidget):
         self.is_compact = False
         self.compact_controls_visible = True
         self.width_normal = 460
-        self.width_compact_controls = 193  # +25 for the add-to-playlist button
+        self.width_compact_controls = 218  # +25 for the add-to-playlist button
         # Arrow (16) + spacing (6) + album art (44) + margins (14). At 58 px the arrow sat on the
         # pill's rounded edge and the art was cut off.
-        self.width_compact_solo = 80
+        self.width_compact_solo = 105
         self.width_compact = self.width_compact_controls
         self.size_anim = QVariantAnimation(self)
         self.size_anim.setDuration(260)
@@ -1635,8 +1586,6 @@ class SpotifyBarWindow(QWidget):
         self._saved_title = ""
         self._saved_artist = ""
 
-        # Shazam worker reference
-        self.shazam_worker = None
 
         # Add-to-playlist worker reference (helper subprocess, spawned on demand)
         self.playlist_worker = None
@@ -1698,13 +1647,21 @@ class SpotifyBarWindow(QWidget):
                 screen.availableGeometryChanged.connect(self._on_screen_changed)
 
         # Start Workers
-        self.spotify_worker = SpotifyWorker()
-        self.spotify_worker.state_updated.connect(self._on_spotify_update)
-        self.spotify_worker.start()
+        self.spotify_worker = None
+        self.hotkey_worker = None
+        if IS_WINDOWS:
+            self.spotify_worker = SpotifyWorker()
+            self.spotify_worker.state_updated.connect(self._on_spotify_update)
+            self.spotify_worker.start()
 
-        self.hotkey_worker = HotkeyWorker()
-        self.hotkey_worker.hotkey_pressed.connect(self.toggle_visibility)
-        self.hotkey_worker.start()
+            self.hotkey_worker = HotkeyWorker()
+            self.hotkey_worker.hotkey_pressed.connect(self.toggle_visibility)
+            self.hotkey_worker.start()
+
+        else:
+            self.playback_timer = QTimer(self)
+            self.playback_timer.timeout.connect(lambda: self._on_spotify_update({}))
+            self.playback_timer.start(500)
 
         if self.mobile_mode and (self.cfg.get("spotify_client_id") or "").strip():
             self._start_mobile_worker()
@@ -1765,6 +1722,10 @@ class SpotifyBarWindow(QWidget):
         self.btn_c_next.setToolTip("Next Track")
         self.btn_c_next.clicked.connect(lambda: self._media_command("next"))
 
+        self.btn_c_expand = HoverIconButton(icon_type="chevron_right", size=16, parent=self)
+        self.btn_c_expand.setToolTip("Expand widget")
+        self.btn_c_expand.clicked.connect(self.toggle_compact)
+        compact_layout.addWidget(self.btn_c_expand)
         compact_layout.addWidget(self.btn_c_toggle)
         compact_layout.addWidget(self.btn_c_prev)
         compact_layout.addWidget(self.btn_c_play)
@@ -1850,7 +1811,7 @@ class SpotifyBarWindow(QWidget):
         vol_layout.addWidget(self.btn_vol_up)
         content_layout.addLayout(vol_layout)
 
-        # Right Actions: Menu, Shazam, Transparency, Hide & Quit
+        # Right Actions: Menu, Transparency, Hide & Quit
         action_layout = QHBoxLayout()
         action_layout.setContentsMargins(2, 0, 0, 0)
         action_layout.setSpacing(4)
@@ -1863,9 +1824,6 @@ class SpotifyBarWindow(QWidget):
         self.btn_menu.setToolTip("Lyrics (•••)")
         self.btn_menu.clicked.connect(self.toggle_menu)
 
-        self.btn_shazam = HoverIconButton(icon_type="shazam", size=22, parent=self)
-        self.btn_shazam.setToolTip("Identify Song on Screen (Shazam)")
-        self.btn_shazam.clicked.connect(self._trigger_shazam)
 
         self.btn_trans = HoverIconButton(icon_type="transparency", size=22, parent=self)
         self.btn_trans.is_active = self.is_transparent
@@ -1873,7 +1831,7 @@ class SpotifyBarWindow(QWidget):
         self.btn_trans.clicked.connect(self.toggle_transparency)
 
         self.btn_hide = HoverIconButton(icon_type="hide", size=18, parent=self)
-        self.btn_hide.setToolTip("Shrink / Mini Mode (Alt + N)")
+        self.btn_hide.setToolTip("Shrink / Mini Mode (Alt + N)" if IS_WINDOWS else "Shrink / Mini Mode")
         self.btn_hide.clicked.connect(self.toggle_compact)
 
         self.btn_close = HoverIconButton(icon_type="close", size=18, parent=self)
@@ -1882,7 +1840,6 @@ class SpotifyBarWindow(QWidget):
 
         action_layout.addWidget(self.btn_playlist)
         action_layout.addWidget(self.btn_menu)
-        action_layout.addWidget(self.btn_shazam)
         action_layout.addWidget(self.btn_trans)
         action_layout.addWidget(self.btn_hide)
         action_layout.addWidget(self.btn_close)
@@ -1909,14 +1866,14 @@ class SpotifyBarWindow(QWidget):
         p.end()
 
         self.tray_icon.setIcon(QIcon(tray_pm))
-        self.tray_icon.setToolTip("Spotify Mini Bar (Alt + N)")
+        self.tray_icon.setToolTip("Spotify Mini Bar (Alt + N)" if IS_WINDOWS else "Spotify Mini Bar")
 
         menu = QMenu()
         self.tray_title_action = menu.addAction("Spotify Mini Bar")
         self.tray_title_action.setEnabled(False)
         menu.addSeparator()
 
-        action_toggle = menu.addAction("Shrink / Expand (Alt + N)")
+        action_toggle = menu.addAction("Shrink / Expand (Alt + N)" if IS_WINDOWS else "Shrink / Expand")
         action_toggle.triggered.connect(self.toggle_compact)
 
         action_trans = menu.addAction("Toggle Transparency Mode")
@@ -1930,7 +1887,7 @@ class SpotifyBarWindow(QWidget):
         # Open after the tray menu has fully closed, not from inside it
         action_client.triggered.connect(lambda: QTimer.singleShot(150, self._prompt_client_id))
 
-        action_login = menu.addAction("Sign in to Spotify (Playlists)")
+        action_login = menu.addAction("Sign in to Spotify (Phone & Playlists)")
         action_login.triggered.connect(lambda: QTimer.singleShot(150, self._start_spotify_login))
 
         menu.addSeparator()
@@ -2035,6 +1992,8 @@ class SpotifyBarWindow(QWidget):
 
     def _restore_physical_position(self):
         """After the window exists, put it back at its saved physical spot if that is on a monitor."""
+        if not IS_WINDOWS:
+            return
         MONITOR_DEFAULTTONULL = 0
         try:
             hwnd = int(self.winId())
@@ -2165,7 +2124,7 @@ class SpotifyBarWindow(QWidget):
         else:
             # Show controls, expand back to full compact mode with buttons
             target_w = self.width_compact_controls
-            self._target_x = start_x - (target_w - start_w)
+            self._target_x = max(self._get_active_screen().left(), start_x - (target_w - start_w))
             self._anim_start_x = start_x
             self._anim_start_w = start_w
             self._anim_target_w = target_w
@@ -2223,7 +2182,7 @@ class SpotifyBarWindow(QWidget):
         if self.is_compact:
             # Expand to full normal bar
             target_w = self.width_normal
-            self._target_x = start_x - (target_w - start_w)
+            self._target_x = max(self._get_active_screen().left(), start_x - (target_w - start_w))
             self._anim_start_x = start_x
             self._anim_start_w = start_w
             self._anim_target_w = target_w
@@ -2256,7 +2215,8 @@ class SpotifyBarWindow(QWidget):
         self.update()
 
     def _on_size_anim_finished(self):
-        self.spotify_worker.compact = self.is_compact
+        if self.spotify_worker:
+            self.spotify_worker.compact = self.is_compact
         if not self.is_compact:
             self.setFixedWidth(self.width_normal)
             self.compact_container.hide()
@@ -2570,6 +2530,16 @@ class SpotifyBarWindow(QWidget):
             self.update()
 
     def _adjust_volume(self, delta):
+        if self._remote_controls and self._mobile_running():
+            volume = self._remote_state.get("volume_percent")
+            if volume is None or not self._remote_state.get("supports_volume"):
+                self._show_status_toast("Volume unavailable", "Use the playback device or Bluetooth controls", 2500)
+                return
+            volume = max(0, min(100, volume + round(delta * 100)))
+            self._remote_state["volume_percent"] = volume
+            self.mobile_worker.send("volume", volume)
+            self._show_volume_toast(f"Volume: {volume}%", "Spotify device")
+            return
         pct, target = change_volume(delta)
         if pct is not None:
             self._show_volume_toast(f"Volume: {pct}%", f"{target} Volume")
@@ -2588,49 +2558,6 @@ class SpotifyBarWindow(QWidget):
         self._is_showing_toast = False
         self.title_label.set_text(self._saved_title)
         self.artist_label.set_text(self._saved_artist)
-
-    def _trigger_shazam(self):
-        if self.shazam_worker and self.shazam_worker.isRunning():
-            return
-
-        self.btn_shazam.is_active = True
-        self.btn_shazam.update()
-
-        # Stop toast timer so Spotify updates don't prematurely overwrite Shazam's progress
-        self._vol_toast_timer.stop()
-        if not self._is_showing_toast:
-            self._saved_title = self.title_label.text_content
-            self._saved_artist = self.artist_label.text_content
-            self._is_showing_toast = True
-
-        self.title_label.set_text("🔍 Listening...")
-        self.artist_label.set_text("Analyzing audio on screen...")
-
-        self.shazam_worker = ShazamWorker()
-        self.shazam_worker.status_updated.connect(lambda msg: (self.title_label.set_text(msg), self.artist_label.set_text("Identifying music...")))
-        self.shazam_worker.song_found.connect(self._on_shazam_result)
-        self.shazam_worker.finished.connect(self._on_shazam_finished)
-        self.shazam_worker.start()
-
-    def _on_shazam_result(self, result):
-        self._is_showing_toast = True
-        if result.get('success'):
-            title = result.get('title', 'Unknown Track')
-            artist = result.get('artist', 'Unknown Artist')
-            self.title_label.set_text(f"[Shazam] {title}")
-            self.artist_label.set_text(f"Artist: {artist}")
-        else:
-            self.title_label.set_text(result.get('title', 'Track Not Found'))
-            self.artist_label.set_text(result.get('artist', 'No audio detected'))
-
-        # Display Shazam result in bar for 8 seconds before resuming Spotify track
-        self._vol_toast_timer.start(8000)
-
-    def _on_shazam_finished(self):
-        self.btn_shazam.is_active = False
-        self.btn_shazam.update()
-
-    # ---------------------------------------------------------- Add to playlist
 
     def _show_status_toast(self, title_text, artist_text, duration_ms=3000):
         """Temporarily shows a status message in the title/artist labels (like the volume toast)."""
@@ -2699,7 +2626,7 @@ class SpotifyBarWindow(QWidget):
             # While it is open, show it again if its window has been hidden.
             hwnd = int(dlg.winId())
             def keep_shown():
-                if dlg.isVisible() and not user32.IsWindowVisible(hwnd):
+                if IS_WINDOWS and dlg.isVisible() and not user32.IsWindowVisible(hwnd):
                     user32.ShowWindow(hwnd, 5)  # SW_SHOW
                     user32.SetForegroundWindow(hwnd)
             watchdog = QTimer(dlg)
@@ -2762,7 +2689,11 @@ class SpotifyBarWindow(QWidget):
         if command == "login":
             if result.get("success"):
                 self._show_status_toast("Signed in to Spotify", "Playlists and phone mode are ready", 4000)
-                if self.mobile_mode and not self._mobile_running():
+                self.mobile_mode = True
+                self.cfg["mobile_mode"] = True
+                save_config(self.cfg)
+                self.menu_overlay.set_mobile_label(True)
+                if not self._mobile_running():
                     self._start_mobile_worker()
             else:
                 self._show_status_toast("Spotify sign-in failed", result.get("message", ""), 5000)
@@ -2827,6 +2758,9 @@ class SpotifyBarWindow(QWidget):
         return self.mobile_worker is not None and self.mobile_worker.isRunning()
 
     def toggle_mobile_mode(self):
+        if not IS_WINDOWS:
+            self._start_spotify_login()
+            return
         if not self.mobile_mode and not (self.cfg.get("spotify_client_id") or "").strip():
             if not self._prompt_client_id():
                 return
@@ -2864,8 +2798,8 @@ class SpotifyBarWindow(QWidget):
     def _on_mobile_state(self, msg):
         mtype = msg.get("type")
         if mtype == "state":
-            self._remote_state = msg if msg.get("active") else None
-            self._remote_received_at = time.time()
+            self._remote_state = msg
+            self._remote_received_at = time.monotonic()
             if not msg.get("active"):
                 self._remote_art_bytes = None
             elif "art_b64" in msg:  # Helper only sends cover art when it changes
@@ -2875,9 +2809,12 @@ class SpotifyBarWindow(QWidget):
                     self._remote_art_bytes = base64.b64decode(b64) if b64 else None
                 except Exception:
                     self._remote_art_bytes = None
+            self._on_spotify_update(self._local_state)
         elif mtype == "error":
             if msg.get("need_login") and self.mobile_mode:
                 self._start_spotify_login()
+            else:
+                self._show_status_toast("Spotify Connect", msg.get("message", "Connection failed"), 4000)
         elif mtype == "stopped":
             self._remote_state = None
             self._remote_controls = False
@@ -2885,15 +2822,23 @@ class SpotifyBarWindow(QWidget):
     def _apply_remote_state(self, data):
         """In phone mode, swap in the account's playback when this PC's Spotify isn't playing."""
         rs = self._remote_state
-        pc_playing = data.get("is_active") and data.get("is_playing")
-        if not self.mobile_mode or not rs or pc_playing or getattr(self, 'is_playing_internal', False):
+        if self.mobile_mode and rs is not None and not rs.get("active") and not self.is_playing_internal:
             self._remote_controls = False
-            self.spotify_worker.remote_playing = False
+            if self.spotify_worker:
+                self.spotify_worker.remote_playing = False
+            return {"title": "Waiting for Spotify...", "artist": "Start playback on your phone"}
+        if not self.mobile_mode or not rs or getattr(self, 'is_playing_internal', False):
+            self._remote_controls = False
+            if self.spotify_worker:
+                self.spotify_worker.remote_playing = False
+            if not data.get("is_active") and (self.mobile_mode or not data):
+                return dict(data, title="Waiting for Spotify...", artist="Play on your phone" if self._mobile_running() else "Sign in from the widget menu")
             return data
-        self.spotify_worker.remote_playing = bool(rs.get("is_playing"))
+        if self.spotify_worker:
+            self.spotify_worker.remote_playing = bool(rs.get("is_playing"))
         pos = rs.get("position_sec", 0.0)
         if rs.get("is_playing"):
-            pos += time.time() - self._remote_received_at
+            pos += time.monotonic() - self._remote_received_at
         dur = rs.get("duration_sec", 0.0)
         self._remote_controls = True
         return {
@@ -2959,12 +2904,14 @@ class SpotifyBarWindow(QWidget):
         """Routes media buttons to the phone (Web API) or to this PC (Windows media controls)."""
         if self._remote_controls and self._mobile_running():
             self.mobile_worker.send(cmd, arg)
-        else:
+        elif self.mobile_mode and self._remote_state is not None:
+            self._show_status_toast("No active Spotify device", "Start playback on your phone", 2500)
+        elif self.spotify_worker:
             self.spotify_worker.send_command(cmd, arg)
 
     def _ensure_topmost(self):
         # Keeps bar and open menu floating over fullscreen games and apps
-        if self.isVisible():
+        if IS_WINDOWS and self.isVisible():
             try:
                 hwnd = int(self.winId())
                 if hwnd:
@@ -2984,6 +2931,7 @@ class SpotifyBarWindow(QWidget):
                 pass
 
     def _on_spotify_update(self, data):
+        self._local_state = data
         data = self._apply_remote_state(data)
         self.track_pos = data.get("position_sec", 0.0)
         self.track_dur = data.get("duration_sec", 0.0)
@@ -2997,7 +2945,7 @@ class SpotifyBarWindow(QWidget):
         if is_playing and getattr(self, 'is_playing_internal', False):
             self.stop_standalone_audio()
 
-        # Do not overwrite label if displaying volume toast or Shazam result
+        # Do not overwrite label if displaying volume toast
         if not self._is_showing_toast:
             self.title_label.set_text(title)
             self.artist_label.set_text(artist)
@@ -3042,7 +2990,9 @@ class SpotifyBarWindow(QWidget):
 
         # Update tray tooltip
         if title and artist:
-            self.tray_icon.setToolTip(f"Spotify: {title} - {artist} (Alt + N)")
+            device = (self._remote_state or {}).get("device_name") if self._remote_controls else None
+            suffix = f" ({device})" if device else ""
+            self.tray_icon.setToolTip(f"Spotify: {title} - {artist}{suffix}")
             self.tray_title_action.setText(f"♪ {title[:28]}")
 
         self.update()
@@ -3149,9 +3099,16 @@ class SpotifyBarWindow(QWidget):
     def _on_quit(self):
         if self.mobile_worker:
             self.mobile_worker.stop()
-        self.hotkey_worker.stop()
-        self.spotify_worker.stop()
+        if self.hotkey_worker:
+            self.hotkey_worker.stop()
+        if self.spotify_worker:
+            self.spotify_worker.stop()
         if self.menu_overlay:
+            worker = self.menu_overlay.lyrics_worker
+            if worker:
+                worker.finished.disconnect(self.menu_overlay._lyrics_finished)
+                worker.requestInterruption()
+                worker.wait()
             self.menu_overlay.close()
         self.tray_icon.hide()
         QApplication.quit()
@@ -3159,11 +3116,13 @@ class SpotifyBarWindow(QWidget):
 
 def main():
     # Robust Windows Mutex for single instance: does not get stuck if process terminates abruptly
-    mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "SpotifyMiniBar_Global_Mutex")
-    ERROR_ALREADY_EXISTS = 183
-    if ctypes.windll.kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
-        # Another instance is already running
-        sys.exit(0)
+    mutex = None
+    if IS_WINDOWS:
+        mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "SpotifyMiniBar_Global_Mutex")
+        ERROR_ALREADY_EXISTS = 183
+        if ctypes.windll.kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+            # Another instance is already running
+            sys.exit(0)
 
     app = QApplication(sys.argv)
     app.setApplicationName("SpotifyMiniBar")

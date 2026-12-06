@@ -1,6 +1,6 @@
 """
 Spotify Playlist Helper Script
-Spawned on-demand by Spotify Mini Bar (same pattern as shazam_helper.py) so the
+Spawned on-demand by Spotify Mini Bar so the
 Spotify Web API code, HTTP connections and JSON payloads never stay resident in
 the bar's own process. Uses only the Python standard library.
 
@@ -472,6 +472,8 @@ def _player_state(token, art_cache):
         "duration_sec": (item.get("duration_ms") or 0) / 1000.0,
         "device_name": device.get("name", ""),
         "device_type": device.get("type", ""),
+        "volume_percent": device.get("volume_percent"),
+        "supports_volume": device.get("supports_volume", False),
         "source": art_cache.get("source"),
     }
     if art_changed:
@@ -487,6 +489,8 @@ def _send_control(token, cmd, arg, last_playing):
         api("POST", "/me/player/next", token)
     elif cmd == "prev":
         api("POST", "/me/player/previous", token)
+    elif cmd == "volume" and arg is not None:
+        api("PUT", "/me/player/volume", token, query={"volume_percent": max(0, min(100, int(arg)))})
     elif cmd == "seek" and arg is not None:
         api("PUT", "/me/player/seek", token, query={"position_ms": int(float(arg) * 1000)})
 

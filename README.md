@@ -2,7 +2,6 @@
 
 # 🎧 Spotify Taskbar Widget
 
-**Control Spotify, display live synchronized lyrics, and Shazam any audio right from your desktop—using only ~8MB of RAM.**
 
 [Overview](#-overview) • [Features](#-features) • [Installation](#-installation) • [Shortcuts & Controls](#%EF%B8%8F-shortcuts--controls) • [FAQ](#-faq)
 
@@ -21,7 +20,6 @@ Tired of alt-tabbing out of your game or workflow just to skip a song, check the
 | **Memory (RAM)** | ~150 MB – 400 MB | **~8 MB** 🚀 |
 | **Controls** | Fixed window, heavy UI | **Instant compact modes (`Alt + N`) & Collapsible buttons** |
 | **Physics & Feel** | Static dragging | **60 FPS Momentum throw physics & edge bounce** |
-| **Extras** | Playback only | **Live Synced Lyrics, Loopback Shazam & Volume Wheel** |
 
 ---
 
@@ -33,7 +31,6 @@ Tired of alt-tabbing out of your game or workflow just to skip a song, check the
 - **🎛️ Dual-Stage Compact Mode (`Alt + N`):**
   - Press **Alt + N** anywhere (even inside games) to shrink into a compact player with playback buttons on the left and album art on the right.
   - **Collapsible Controls Arrow (❮ / ❯):** Click the subtle chevron arrow to slide the media buttons away into an ultra-discrete `58 × 58` circular album art badge, and click it again to slide them back!
-- **🎙️ Zero-Footprint Shazam Recognition:** Hear a song in a YouTube video, game, Twitch stream, or Discord call? Click the blue **Shazam (S)** button. It captures internal loopback audio for 3.5 seconds and scrolls the identified title/artist directly across the widget without opening popups—then frees 100% of its memory.
 - **⏱️ Live Timeline Seek & Hover Tooltip:** Hover anywhere along the bottom progress bar to preview exact timestamps (`mm:ss / mm:ss`) in 60 FPS and click to seek playback instantly.
 - **🌈 Dynamic Album Accent Colors:** Automatically samples dominant colors from the current album art with 0ms lag, dynamically tinting the seek bar, glow rim, and UI highlights.
 - **🔊 Volume Wheel & HUD Feedback:** Scroll your mouse wheel anywhere over the widget or click the `-` / `+` buttons to adjust Spotify volume in 5% increments with an on-screen toast.
@@ -59,9 +56,23 @@ Tired of alt-tabbing out of your game or workflow just to skip a song, check the
 
 ## 🚀 Installation
 
-1. Navigate to the [**Releases**](https://github.com) page and download the latest zip.
-2. Extract and run `Setup.bat` (or use `Baslat.vbs` to start silently in the background).
-3. Play music on Spotify Desktop and press **`Alt + N`** anytime to shrink or expand the bar!
+**Windows** ? Run `Setup.bat` from the repository. For phone playback, open the widget's **???** menu and select **Phone mode: Off** to turn it on.
+
+**macOS** ? From the repository folder, run these commands with Python 3 installed. For subsequent launches, run the last command.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r app/requirements.txt
+.venv/bin/python app/spotify_bar.py
+```
+
+### Connect your iPhone or another Spotify device
+
+1. Open your app in the [Spotify developer dashboard](https://developer.spotify.com/dashboard), or create a Web API app. Register `http://127.0.0.1:8888/callback` as its redirect URI and copy the Client ID.
+2. On Windows, enabling Phone mode prompts for the Client ID. On Mac, open **??? ? Spotify sign-in**. Enter the ID and authorize the same Spotify account you use on your phone.
+3. Start a song on your phone. You can close Spotify on the laptop and keep the widget running. The widget follows the account's active player, including when you switch devices from Spotify.
+4. For Bluetooth headphones, a speaker, or a car stereo, pair it with the device playing Spotify and select it there as the audio output. Use the widget volume buttons or mouse wheel when Spotify reports that the active device supports volume control. Otherwise use the device or accessory.
+
 
 ---
 
@@ -72,7 +83,6 @@ Tired of alt-tabbing out of your game or workflow just to skip a song, check the
 | <kbd>Alt</kbd> + <kbd>N</kbd> | Shrink to Compact Player / Expand Full Bar (Global hotkey) |
 | **Left Click + Drag & Throw** | **60 FPS Momentum Physics Glide** |
 | **••• (Menu Button)** | Open Live Synchronized Lyrics Viewer |
-| **S (Shazam Button)** | Identify Any Music Playing on Your Screen (Loopback) |
 | **Progress Bar Hover** | Live Time Preview Tooltip (`mm:ss / mm:ss`) & Seek |
 | **Compact ❮ / ❯ Arrow** | Smoothly hide/show media controls in compact mode |
 | **Mouse Wheel / `-` `+`** | Adjust Spotify Volume (5% steps) with HUD Toast |
@@ -87,13 +97,12 @@ Tired of alt-tabbing out of your game or workflow just to skip a song, check the
 <details>
 <summary><b>Does it require Spotify Premium or API tokens?</b></summary>
 <br>
-<b>No!</b> This widget interacts directly with the native Windows Media Transport Controls (SMTC) session. It requires <b>no logins, no API developer keys, and works with both Spotify Free and Spotify Premium</b> accounts out of the box.
+Local Windows playback works with a Free or Premium account without signing in to the widget. Phone mode and macOS use Spotify account authorization. Spotify requires Premium for remote playback commands.
 </details>
 
 <details>
 <summary><b>How does it use only ~8MB of RAM?</b></summary>
 <br>
-Unlike Electron-based mini players that bundle entire Chromium web browsers, this widget is built natively using lightweight Qt widgets. Shazam AI libraries run strictly inside a temporary subprocess that is destroyed after 3.5 seconds, and Windows kernel APIs periodically trim idle memory pages.
 </details>
 
 <details>

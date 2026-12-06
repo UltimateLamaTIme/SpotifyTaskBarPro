@@ -149,7 +149,7 @@ for /f "usebackq delims=" %%I in (`!PYCMD! -c "import sys, os; print(os.path.joi
 if not exist "!FULL_PYTHONW!" set "FULL_PYTHONW=!FULL_PYTHON!"
 
 :: Test if required packages are installed
-!PYCMD! -c "import PyQt6, pycaw, shazamio, winrt.windows.media.control" >nul 2>nul
+!PYCMD! -c "import PyQt6, pycaw, winrt.windows.media.control" >nul 2>nul
 if !ERRORLEVEL! neq 0 (
     echo.
     echo [*] First time setup: Installing required libraries, please wait...
