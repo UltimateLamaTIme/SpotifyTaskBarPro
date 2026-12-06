@@ -926,7 +926,23 @@ class CoverArtWidget(QWidget):
         self.art_size = size
         self.setFixedSize(size, size)
         self.pixmap = None
-        self.smart_badge = False  # Smart Shuffle recommendation indicator
+        self.smart_badge = False
+        self.rotation = 0.0
+        self.spin_timer = QTimer(self)
+        self.spin_timer.setInterval(40)
+        self.spin_timer.timeout.connect(self._spin)
+
+    def _spin(self):
+        self.rotation = (self.rotation + 1.2) % 360
+        self.update()
+
+    def set_spinning(self, spinning):
+        if spinning:
+            self.spin_timer.start()
+        else:
+            self.spin_timer.stop()
+            self.rotation = 0.0
+            self.update()
 
     def set_smart_badge(self, on):
         on = bool(on)
@@ -949,6 +965,10 @@ class CoverArtWidget(QWidget):
         path.addRoundedRect(rect, radius, radius)
         painter.setClipPath(path)
 
+        painter.save()
+        painter.translate(self.width() / 2, self.height() / 2)
+        painter.rotate(self.rotation)
+        painter.translate(-self.width() / 2, -self.height() / 2)
         if self.pixmap and not self.pixmap.isNull():
             # Draw album artwork
             scaled_pm = self.pixmap.scaled(
@@ -976,6 +996,8 @@ class CoverArtWidget(QWidget):
             painter.setBrush(QBrush(QColor("#1DB954")))
             painter.drawEllipse(QPointF(cx - 4, cy + 4), 2.2, 1.8)
             painter.drawEllipse(QPointF(cx + 2, cy + 2), 2.2, 1.8)
+
+        painter.restore()
 
         # Subtle 1px inner border for polish
         painter.setClipping(False)
@@ -1548,8 +1570,11 @@ class SpotifyBarWindow(QWidget):
 
         # Compact / Mini Mode (Alt + N animation state)
         self.is_compact = False
+        self.view_mode = "full"
+        self.previous_view_mode = "full"
         self.width_normal = 460
-        self.width_compact = 260
+        self.width_compact = 280
+        self.width_artwork = 58
         self.size_anim = QVariantAnimation(self)
         self.size_anim.setDuration(260)
         self.size_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
@@ -1689,7 +1714,7 @@ class SpotifyBarWindow(QWidget):
 
         self.cover_art = CoverArtWidget(size=44, parent=self)
         self.cover_art.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.cover_art.setToolTip("Minimize or expand widget")
+        self.cover_art.setToolTip("Show artwork only or restore player")
         self.cover_art.mouseReleaseEvent = self._cover_clicked
         main_layout.addWidget(self.cover_art)
 
@@ -1698,11 +1723,19 @@ class SpotifyBarWindow(QWidget):
         compact_layout.setContentsMargins(0, 0, 0, 0)
         compact_layout.setSpacing(3)
 
-        self.compact_title = ScrollingTextLabel(font_size=10, bold=True, parent=self.compact_container)
-        self.compact_title.setFixedWidth(112)
-        self.compact_title.setFixedHeight(22)
+        compact_text = QWidget(self.compact_container)
+        compact_text.setFixedWidth(112)
+        text_layout = QVBoxLayout(compact_text)
+        text_layout.setContentsMargins(0, 0, 0, 0)
+        text_layout.setSpacing(0)
+        self.compact_title = ScrollingTextLabel(font_size=10, bold=True, parent=compact_text)
+        self.compact_title.setFixedSize(112, 18)
         self.compact_title.set_text("Waiting for Spotify...")
-        compact_layout.addWidget(self.compact_title)
+        self.compact_artist = ScrollingTextLabel(font_size=8, color="#A0A0A5", parent=compact_text)
+        self.compact_artist.setFixedSize(112, 16)
+        text_layout.addWidget(self.compact_title)
+        text_layout.addWidget(self.compact_artist)
+        compact_layout.addWidget(compact_text)
 
         self.btn_c_prev = HoverIconButton(icon_type="prev", size=22, parent=self.compact_container)
         self.btn_c_prev.setToolTip("Previous Track")
@@ -1718,6 +1751,11 @@ class SpotifyBarWindow(QWidget):
         self.btn_c_next.setToolTip("Next Track")
         self.btn_c_next.clicked.connect(lambda: self._media_command("next"))
         compact_layout.addWidget(self.btn_c_next)
+
+        self.btn_c_expand = HoverIconButton(icon_type="chevron_right", size=16, parent=self.compact_container)
+        self.btn_c_expand.setToolTip("Expand widget")
+        self.btn_c_expand.clicked.connect(self.toggle_compact)
+        compact_layout.addWidget(self.btn_c_expand)
 
         main_layout.addWidget(self.compact_container)
         self.compact_container.hide()
@@ -1810,7 +1848,7 @@ class SpotifyBarWindow(QWidget):
         self.btn_trans.setToolTip("Transparency Mode (Toggle)")
         self.btn_trans.clicked.connect(self.toggle_transparency)
 
-        self.btn_hide = HoverIconButton(icon_type="hide", size=18, parent=self)
+        self.btn_hide = HoverIconButton(icon_type="chevron_left", size=18, parent=self)
         self.btn_hide.setToolTip("Shrink / Mini Mode (Alt + N)" if IS_WINDOWS else "Shrink / Mini Mode")
         self.btn_hide.clicked.connect(self.toggle_compact)
 
@@ -2077,52 +2115,42 @@ class SpotifyBarWindow(QWidget):
 
     def _cover_clicked(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self.toggle_compact()
+            if self.view_mode == "artwork":
+                self._set_view_mode(self.previous_view_mode)
+            else:
+                self.previous_view_mode = self.view_mode
+                self._set_view_mode("artwork")
             event.accept()
 
     def toggle_compact(self):
-        now = time.time()
-        if now - self._last_toggle_time < 0.25:
-            return
-        self._last_toggle_time = now
+        if self.view_mode == "artwork":
+            self._set_view_mode("compact")
+        else:
+            self._set_view_mode("full" if self.view_mode == "compact" else "compact")
 
+    def _set_view_mode(self, mode):
         if not self.isVisible():
             self.show()
             self.raise_()
             self.activateWindow()
-
-        # Stop existing size animations if running
         self.size_anim.stop()
-
+        self.view_mode = mode
+        self.is_compact = mode != "full"
+        self.cover_art.set_spinning(mode == "artwork")
+        if self.menu_overlay.isVisible() and mode != "full":
+            self.menu_overlay.hide_animated()
+        self.content_container.hide()
+        self.compact_container.hide()
+        target_w = {"full": self.width_normal, "compact": self.width_compact,
+                    "artwork": self.width_artwork}[mode]
         start_w = self.width()
-        start_x = self.x()
-
-        if self.is_compact:
-            # Expand to full normal bar
-            target_w = self.width_normal
-            self._target_x = max(self._get_active_screen().left(), start_x - (target_w - start_w))
-            self._anim_start_x = start_x
-            self._anim_start_w = start_w
-            self._anim_target_w = target_w
-            self.is_compact = False
-            self.compact_container.hide()
-            self.size_anim.setStartValue(0.0)
-            self.size_anim.setEndValue(1.0)
-            self.size_anim.start()
-        else:
-            # Shrink to compact pill with media controls
-            if self.menu_overlay.isVisible():
-                self.menu_overlay.hide_animated()
-            target_w = self.width_compact
-            self._target_x = start_x + (start_w - target_w)
-            self._anim_start_x = start_x
-            self._anim_start_w = start_w
-            self._anim_target_w = target_w
-            self.is_compact = True
-            self.content_container.hide()
-            self.size_anim.setStartValue(0.0)
-            self.size_anim.setEndValue(1.0)
-            self.size_anim.start()
+        self._anim_start_x = self.x()
+        self._anim_start_w = start_w
+        self._anim_target_w = target_w
+        self._target_x = max(self._get_active_screen().left(), self.x() + start_w - target_w)
+        self.size_anim.setStartValue(0.0)
+        self.size_anim.setEndValue(1.0)
+        self.size_anim.start()
 
     def _on_size_anim_tick(self, progress):
         # Smooth interpolation of width and right-anchored X position
@@ -2135,14 +2163,9 @@ class SpotifyBarWindow(QWidget):
     def _on_size_anim_finished(self):
         if self.spotify_worker:
             self.spotify_worker.compact = self.is_compact
-        if not self.is_compact:
-            self.setFixedWidth(self.width_normal)
-            self.compact_container.hide()
-            self.content_container.show()
-        else:
-            self.setFixedWidth(self.width_compact)
-            self.content_container.hide()
-            self.compact_container.show()
+        self.setFixedWidth(self._anim_target_w)
+        self.content_container.setVisible(self.view_mode == "full")
+        self.compact_container.setVisible(self.view_mode == "compact")
         self._save_position()
         self.update()
         # Immediately optimize working set RAM after transition
@@ -2844,6 +2867,7 @@ class SpotifyBarWindow(QWidget):
         title = data.get("title", "")
         self.compact_title.set_text(title)
         artist = data.get("artist", "")
+        self.compact_artist.set_text(artist)
         is_playing = data.get("is_playing", False)
         thumb_bytes = data.get("thumbnail_bytes")
 

@@ -81,7 +81,8 @@ python3 -m venv .venv
 | Shortcut / Button | Action |
 | :--- | :--- |
 | <kbd>Alt</kbd> + <kbd>N</kbd> | Shrink to Compact Player / Expand Full Bar (Global hotkey) |
-| **Album artwork** | Toggle the compact player with song title and playback controls |
+| **Album artwork** | Toggle spinning artwork-only mode |
+| **Arrow** | Toggle the compact player with song title, artist, and playback controls |
 | **Left Click + Drag & Throw** | **60 FPS Momentum Physics Glide** |
 | **••• (Menu Button)** | Open Live Synchronized Lyrics Viewer |
 | **Progress Bar Hover** | Live Time Preview Tooltip (`mm:ss / mm:ss`) & Seek |
